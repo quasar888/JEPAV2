@@ -1,0 +1,817 @@
+import { useState, useEffect, useCallback, useRef } from "react";
+
+// ═══════════════════════════════════════════════════════════════
+// NEURAL NETWORK ENGINE — Real MLP with forward pass + RL
+// ═══════════════════════════════════════════════════════════════
+
+const LAYER_SIZES = [6, 12, 8, 6, 4, 1];
+const LEARNING_RATE = 0.08;
+
+function sigmoid(x) { return 1 / (1 + Math.exp(-Math.max(-10, Math.min(10, x)))); }
+function relu(x) { return Math.max(0, x); }
+
+function initWeights() {
+  const weights = [];
+  for (let l = 0; l < LAYER_SIZES.length - 1; l++) {
+    const layerW = [];
+    for (let i = 0; i < LAYER_SIZES[l]; i++) {
+      const neuronW = [];
+      for (let j = 0; j < LAYER_SIZES[l + 1]; j++) {
+        neuronW.push(((Math.random() - 0.5) * 2) * Math.sqrt(2 / LAYER_SIZES[l]));
+      }
+      layerW.push(neuronW);
+    }
+    weights.push(layerW);
+  }
+  return weights;
+}
+
+function forwardPass(inputs, weights) {
+  const activations = [inputs];
+  let current = inputs;
+  for (let l = 0; l < weights.length; l++) {
+    const next = [];
+    for (let j = 0; j < LAYER_SIZES[l + 1]; j++) {
+      let sum = 0;
+      for (let i = 0; i < current.length; i++) sum += current[i] * (weights[l]?.[i]?.[j] || 0);
+      next.push(l === weights.length - 1 ? sigmoid(sum) : relu(sum));
+    }
+    activations.push(next);
+    current = next;
+  }
+  return activations;
+}
+
+function updateWeightsRL(weights, activations, reward) {
+  const nw = JSON.parse(JSON.stringify(weights));
+  for (let l = nw.length - 1; l >= 0; l--) {
+    for (let i = 0; i < (nw[l]?.length || 0); i++) {
+      for (let j = 0; j < (nw[l][i]?.length || 0); j++) {
+        const aI = activations[l]?.[i] || 0;
+        const aJ = activations[l + 1]?.[j] || 0;
+        nw[l][i][j] += LEARNING_RATE * reward * aI * aJ * (1 - aJ) + (Math.random() - 0.5) * 0.01;
+        nw[l][i][j] = Math.max(-3, Math.min(3, nw[l][i][j]));
+      }
+    }
+  }
+  return nw;
+}
+
+// ═══════════════════════════════════════════════════════════════
+// BOTS & CONSTANTS
+// ═══════════════════════════════════════════════════════════════
+
+const BOTS = [
+  { id: "philo", name: "PhiloBot", emoji: "🧠", color: "#ff6ec7", specialty: "Philosophy & Logic", baseStats: [0.9, 0.4, 0.7, 0.8, 0.3, 0.6] },
+  { id: "poet", name: "PoetBot", emoji: "✨", color: "#ffd700", specialty: "Poetry & Creativity", baseStats: [0.5, 0.9, 0.6, 0.4, 0.8, 0.7] },
+  { id: "gamer", name: "GamerBot", emoji: "🔥", color: "#ff4500", specialty: "Strategy & Speed", baseStats: [0.6, 0.5, 0.9, 0.7, 0.6, 0.8] },
+  { id: "coder", name: "CoderBot", emoji: "⚡", color: "#00ffcc", specialty: "Code & Algorithms", baseStats: [0.8, 0.3, 0.8, 0.9, 0.5, 0.4] },
+  { id: "chef", name: "ChefBot", emoji: "🍳", color: "#ff9f43", specialty: "Cooking & Combos", baseStats: [0.4, 0.7, 0.5, 0.3, 0.9, 0.8] },
+  { id: "music", name: "MusicBot", emoji: "🎵", color: "#a29bfe", specialty: "Rhythm & Harmony", baseStats: [0.5, 0.8, 0.4, 0.6, 0.7, 0.9] },
+];
+
+const STAT_LABELS = ["INT", "CRE", "SPD", "LOG", "STR", "CHR"];
+const VERBS = ["outsmarts","demolishes","outwits","overpowers","schools","tricks","bamboozles","annihilates","confuses","dazzles","counters","traps","surprises","outmaneuvers","dominates"];
+const ATTACKS = ["Quantum Paradox","Syntax Smash","Pixel Punch","Logic Bomb","Rhyme Storm","Data Drain","Flame Surge","Frost Byte","Beat Drop","Chef's Kiss","Mind Melt","Code Injection","Verse Blast","Power Surge","Glitch Strike","Neon Slash"];
+const CRT = `repeating-linear-gradient(0deg,rgba(0,0,0,0.15) 0px,rgba(0,0,0,0.15) 1px,transparent 1px,transparent 3px)`;
+
+const pick = arr => arr[Math.floor(Math.random() * arr.length)];
+
+// ═══════════════════════════════════════════════════════════════
+// SINGLE-KEY PERSISTENT STORAGE
+// All game data in ONE key → no rate-limit issues
+// ═══════════════════════════════════════════════════════════════
+
+const STORAGE_KEY = "jepabots-all-data-v2";
+
+function makeDefaults() {
+  const profiles = {};
+  const weights = {};
+  BOTS.forEach(b => {
+    profiles[b.id] = { totalWins: 0, totalLosses: 0, totalBattles: 0, tournaments: 0, winRateHistory: [0.5], elo: 1000, streak: 0, bestStreak: 0 };
+    weights[b.id] = initWeights();
+  });
+  return { profiles, weights, history: [], totalGamesPlayed: 0, createdAt: new Date().toISOString() };
+}
+
+async function loadAll() {
+  try {
+    const r = await window.storage.get(STORAGE_KEY);
+    if (r && r.value) {
+      const data = JSON.parse(r.value);
+      // Ensure all bots exist (in case new bots were added)
+      const defaults = makeDefaults();
+      BOTS.forEach(b => {
+        if (!data.profiles[b.id]) data.profiles[b.id] = defaults.profiles[b.id];
+        if (!data.weights[b.id]) data.weights[b.id] = defaults.weights[b.id];
+      });
+      return data;
+    }
+  } catch (e) { console.error("Load error:", e); }
+  return makeDefaults();
+}
+
+async function saveAll(data) {
+  try {
+    await window.storage.set(STORAGE_KEY, JSON.stringify(data));
+    return true;
+  } catch (e) { console.error("Save error:", e); return false; }
+}
+
+// ═══════════════════════════════════════════════════════════════
+// NEURAL NET VISUALIZATION (Canvas)
+// ═══════════════════════════════════════════════════════════════
+
+function NeuralNetViz({ weights, activations, isTraining, botName, botColor }) {
+  const canvasRef = useRef(null);
+  const animRef = useRef(null);
+  const pulseRef = useRef(0);
+
+  useEffect(() => {
+    const cvs = canvasRef.current;
+    if (!cvs) return;
+    const ctx = cvs.getContext("2d");
+    const W = cvs.width, H = cvs.height;
+
+    function draw() {
+      pulseRef.current += 0.03;
+      ctx.clearRect(0, 0, W, H);
+
+      ctx.strokeStyle = "rgba(0,255,204,0.04)";
+      ctx.lineWidth = 0.5;
+      for (let x = 0; x < W; x += 20) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, H); ctx.stroke(); }
+      for (let y = 0; y < H; y += 20) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke(); }
+
+      const layers = LAYER_SIZES;
+      const lx = layers.map((_, i) => 50 + (i / (layers.length - 1)) * (W - 100));
+      const nodes = [];
+
+      layers.forEach((sz, li) => {
+        const pos = [];
+        const tH = sz * 28, sY = (H - tH) / 2 + 14;
+        for (let ni = 0; ni < sz; ni++) pos.push({ x: lx[li], y: sY + ni * 28 });
+        nodes.push(pos);
+      });
+
+      for (let l = 0; l < layers.length - 1; l++) {
+        for (let i = 0; i < layers[l]; i++) {
+          for (let j = 0; j < layers[l + 1]; j++) {
+            const w = weights?.[l]?.[i]?.[j] || 0, aw = Math.abs(w);
+            const f = nodes[l][i], t = nodes[l + 1][j];
+            const sig = (activations?.[l]?.[i] || 0) * (activations?.[l + 1]?.[j] || 0);
+            ctx.beginPath(); ctx.moveTo(f.x, f.y); ctx.lineTo(t.x, t.y);
+            if (isTraining && sig > 0.1) {
+              const p = Math.sin(pulseRef.current * 3 + l + i * 0.5) * 0.5 + 0.5;
+              ctx.strokeStyle = w > 0 ? `rgba(0,255,204,${Math.min(0.8, aw * 0.4 * p + sig * 0.3)})` : `rgba(255,110,199,${Math.min(0.8, aw * 0.4 * p + sig * 0.3)})`;
+              ctx.lineWidth = Math.max(0.5, aw * 2 * p);
+            } else {
+              ctx.strokeStyle = w > 0 ? `rgba(0,255,204,${Math.min(0.5, aw * 0.3)})` : `rgba(255,110,199,${Math.min(0.5, aw * 0.3)})`;
+              ctx.lineWidth = Math.max(0.3, aw * 1.2);
+            }
+            ctx.stroke();
+          }
+        }
+      }
+
+      if (isTraining) {
+        for (let l = 0; l < layers.length - 1; l++) for (let i = 0; i < Math.min(layers[l], 4); i++) for (let j = 0; j < Math.min(layers[l + 1], 3); j++) {
+          const w = Math.abs(weights?.[l]?.[i]?.[j] || 0);
+          if (w < 0.3) continue;
+          const f = nodes[l][i], t = nodes[l + 1][j];
+          const tt = ((pulseRef.current * 2 + l * 1.5 + i * 0.7 + j * 0.3) % 1);
+          ctx.beginPath(); ctx.arc(f.x + (t.x - f.x) * tt, f.y + (t.y - f.y) * tt, 2, 0, Math.PI * 2);
+          ctx.fillStyle = `rgba(255,215,0,${w * 0.7})`; ctx.fill();
+        }
+      }
+
+      const lbls = ["INPUT", "HIDDEN 1", "HIDDEN 2", "HIDDEN 3", "HIDDEN 4", "OUTPUT"];
+      layers.forEach((sz, li) => {
+        ctx.fillStyle = "rgba(255,255,255,0.3)"; ctx.font = "bold 7px monospace"; ctx.textAlign = "center";
+        ctx.fillText(lbls[li], lx[li], 14);
+        for (let ni = 0; ni < sz; ni++) {
+          const p = nodes[li][ni], a = activations?.[li]?.[ni] || 0, r = 7 + a * 5;
+          const gc = li === 0 ? botColor || "#00ffcc" : li === layers.length - 1 ? "#ffd700" : "#00ffcc";
+          const g = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, r * 2.5);
+          g.addColorStop(0, `${gc}${Math.round(a * 80).toString(16).padStart(2, '0')}`); g.addColorStop(1, "transparent");
+          ctx.beginPath(); ctx.arc(p.x, p.y, r * 2.5, 0, Math.PI * 2); ctx.fillStyle = g; ctx.fill();
+          ctx.beginPath(); ctx.arc(p.x, p.y, r, 0, Math.PI * 2); ctx.fillStyle = "rgba(13,13,26,0.9)"; ctx.fill();
+          ctx.strokeStyle = li === 0 ? (botColor || "#00ffcc") : li === layers.length - 1 ? "#ffd700" : `rgba(0,255,204,${0.3 + a * 0.7})`;
+          ctx.lineWidth = 1.5; ctx.stroke();
+          ctx.beginPath(); ctx.arc(p.x, p.y, r * a, 0, Math.PI * 2);
+          ctx.fillStyle = li === layers.length - 1 ? `rgba(255,215,0,${a})` : `rgba(0,255,204,${a * 0.7})`; ctx.fill();
+          if (li === 0 && STAT_LABELS[ni]) { ctx.fillStyle = botColor || "#ff6ec7"; ctx.font = "bold 7px monospace"; ctx.textAlign = "right"; ctx.fillText(STAT_LABELS[ni], p.x - 14, p.y + 3); }
+          if (li === layers.length - 1) { ctx.fillStyle = "#ffd700"; ctx.font = "bold 8px monospace"; ctx.textAlign = "left"; ctx.fillText(`${(a * 100).toFixed(0)}%`, p.x + 14, p.y + 3); }
+        }
+      });
+
+      ctx.fillStyle = botColor || "#ffd700"; ctx.font = "bold 10px monospace"; ctx.textAlign = "center";
+      ctx.fillText(`${botName || "BOT"} NEURAL NETWORK`, W / 2, H - 8);
+      animRef.current = requestAnimationFrame(draw);
+    }
+    draw();
+    return () => cancelAnimationFrame(animRef.current);
+  }, [weights, activations, isTraining, botName, botColor]);
+
+  return <canvas ref={canvasRef} width={460} height={360} style={{ width: "100%", height: "auto", display: "block" }} />;
+}
+
+function TrainingChart({ history, color }) {
+  if (!history || history.length < 2) return null;
+  const W = 460, H = 100, mx = Math.max(...history, 1);
+  const pts = history.map((v, i) => ({ x: 10 + (i / (history.length - 1)) * (W - 20), y: H - 10 - ((v / mx) * (H - 25)) }));
+  const d = pts.map((p, i) => `${i === 0 ? "M" : "L"} ${p.x} ${p.y}`).join(" ");
+  const cid = (color || "#fff").replace("#", "");
+  return (
+    <svg viewBox={`0 0 ${W} ${H}`} style={{ width: "100%", height: 80, display: "block", marginTop: 8 }}>
+      <defs><linearGradient id={`g-${cid}`} x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor={color} stopOpacity="0.3" /><stop offset="100%" stopColor={color} stopOpacity="0.02" /></linearGradient></defs>
+      {[0.25, 0.5, 0.75].map(p => <line key={p} x1={10} y1={H - 10 - p * (H - 25)} x2={W - 10} y2={H - 10 - p * (H - 25)} stroke="rgba(255,255,255,0.06)" strokeWidth="0.5" />)}
+      <path d={d + ` L ${pts[pts.length - 1].x} ${H - 10} L ${pts[0].x} ${H - 10} Z`} fill={`url(#g-${cid})`} />
+      <path d={d} fill="none" stroke={color} strokeWidth="2" strokeLinejoin="round" />
+      <circle cx={pts[pts.length - 1].x} cy={pts[pts.length - 1].y} r="3" fill={color}><animate attributeName="r" values="3;5;3" dur="1.5s" repeatCount="indefinite" /></circle>
+      <text x={10} y={10} fill="rgba(255,255,255,0.4)" fontSize="7" fontFamily="monospace">WIN RATE OVER TIME</text>
+    </svg>
+  );
+}
+
+// ═══════════════════════════════════════════════════════════════
+// MAIN APP
+// ═══════════════════════════════════════════════════════════════
+
+export default function JepaBotsPlayground() {
+  // ── Core state ──
+  const [loading, setLoading] = useState(true);
+  const [screen, setScreen] = useState("title");
+  const [selectedBots, setSelectedBots] = useState([]);
+  const [wins, setWins] = useState({});
+  const [battleLog, setBattleLog] = useState([]);
+  const [battlePhase, setBattlePhase] = useState("idle");
+  const [currentAttack, setCurrentAttack] = useState("");
+  const [hp, setHp] = useState([100, 100]);
+  const [flickerOn, setFlickerOn] = useState(true);
+  const [matchups, setMatchups] = useState([]);
+  const [currentMatch, setCurrentMatch] = useState(0);
+  const [tab, setTab] = useState("tournament");
+
+  // ── Persisted state ──
+  const [botWeights, setBotWeights] = useState({});
+  const [botActivations, setBotActivations] = useState({});
+  const [botProfiles, setBotProfiles] = useState({});
+  const [tournamentHistory, setTournamentHistory] = useState([]);
+  const [totalGamesPlayed, setTotalGamesPlayed] = useState(0);
+
+  // ── RL training state ──
+  const [trainingBot, setTrainingBot] = useState(null);
+  const [isTraining, setIsTraining] = useState(false);
+  const [rlEpoch, setRlEpoch] = useState(0);
+  const [nnViewBot, setNnViewBot] = useState(null);
+
+  // ── Refs for async battle access ──
+  const winsRef = useRef(wins);
+  const logRef = useRef(battleLog);
+  const profilesRef = useRef(botProfiles);
+  const weightsRef = useRef(botWeights);
+  const historyRef = useRef(tournamentHistory);
+  const totalRef = useRef(totalGamesPlayed);
+  useEffect(() => { winsRef.current = wins; }, [wins]);
+  useEffect(() => { logRef.current = battleLog; }, [battleLog]);
+  useEffect(() => { profilesRef.current = botProfiles; }, [botProfiles]);
+  useEffect(() => { weightsRef.current = botWeights; }, [botWeights]);
+  useEffect(() => { historyRef.current = tournamentHistory; }, [tournamentHistory]);
+  useEffect(() => { totalRef.current = totalGamesPlayed; }, [totalGamesPlayed]);
+
+  // ── Save helper — writes EVERYTHING in one shot ──
+  const persistNow = useCallback(async () => {
+    const payload = {
+      profiles: profilesRef.current,
+      weights: weightsRef.current,
+      history: historyRef.current,
+      totalGamesPlayed: totalRef.current,
+      lastSaved: new Date().toISOString(),
+    };
+    const ok = await saveAll(payload);
+    if (ok) console.log("💾 Saved", new Date().toLocaleTimeString());
+    return ok;
+  }, []);
+
+  // ── Debounced auto-save (800ms after last state change) ──
+  const saveTimer = useRef(null);
+  const triggerSave = useCallback(() => {
+    if (saveTimer.current) clearTimeout(saveTimer.current);
+    saveTimer.current = setTimeout(() => persistNow(), 800);
+  }, [persistNow]);
+
+  // Watch all persisted state for changes
+  useEffect(() => { if (!loading) triggerSave(); }, [botProfiles, botWeights, tournamentHistory, totalGamesPlayed, loading, triggerSave]);
+
+  // ═══════════════════════════════════════════════════════════════
+  // LOAD ON MOUNT
+  // ═══════════════════════════════════════════════════════════════
+
+  useEffect(() => {
+    (async () => {
+      const data = await loadAll();
+      setBotProfiles(data.profiles);
+      setBotWeights(data.weights);
+      setTournamentHistory(data.history || []);
+      setTotalGamesPlayed(data.totalGamesPlayed || 0);
+      // Also set refs immediately
+      profilesRef.current = data.profiles;
+      weightsRef.current = data.weights;
+      historyRef.current = data.history || [];
+      totalRef.current = data.totalGamesPlayed || 0;
+      setLoading(false);
+    })();
+  }, []);
+
+  // CRT flicker
+  useEffect(() => {
+    const iv = setInterval(() => {
+      if (Math.random() > 0.97) { setFlickerOn(false); setTimeout(() => setFlickerOn(true), 50 + Math.random() * 80); }
+    }, 200);
+    return () => clearInterval(iv);
+  }, []);
+
+  // ── NN helpers ──
+  const nnScore = useCallback((botId, oppId) => {
+    const b = BOTS.find(x => x.id === botId), o = BOTS.find(x => x.id === oppId);
+    if (!b || !o) return { score: 0.5, activations: [] };
+    const input = b.baseStats.map((s, i) => s - (o.baseStats[i] || 0) + 0.5);
+    const w = weightsRef.current[botId] || initWeights();
+    const act = forwardPass(input, w);
+    return { score: act[act.length - 1][0], activations: act };
+  }, []);
+
+  const generateMatchups = useCallback((bots) => {
+    const pairs = [];
+    for (let i = 0; i < bots.length; i++) for (let j = i + 1; j < bots.length; j++) pairs.push([bots[i], bots[j]]);
+    return pairs.sort(() => Math.random() - 0.5);
+  }, []);
+
+  const toggleBot = (bot) => {
+    setSelectedBots(prev => prev.find(b => b.id === bot.id) ? prev.filter(b => b.id !== bot.id) : prev.length < 4 ? [...prev, bot] : prev);
+  };
+
+  // ═══════════════════════════════════════════════════════════════
+  // BATTLE ENGINE
+  // ═══════════════════════════════════════════════════════════════
+
+  const startTournament = () => {
+    if (selectedBots.length < 2) return;
+    const m = generateMatchups(selectedBots);
+    setMatchups(m);
+    setCurrentMatch(0);
+    const iw = {}; selectedBots.forEach(b => iw[b.id] = 0);
+    setWins(iw); winsRef.current = iw;
+    setBattleLog([]); logRef.current = [];
+    startBattle(m, 0);
+  };
+
+  const startBattle = (m, idx) => {
+    setHp([100, 100]); setBattlePhase("idle"); setCurrentAttack("");
+    setScreen("battle"); setTab("tournament");
+    runBattle(m[idx][0], m[idx][1], m, idx);
+  };
+
+  const runBattle = async (bot1, bot2, m, mIdx) => {
+    let h = [100, 100];
+    const wait = ms => new Promise(r => setTimeout(r, ms));
+    await wait(1000);
+
+    const nn1 = nnScore(bot1.id, bot2.id);
+    const nn2 = nnScore(bot2.id, bot1.id);
+    setBotActivations(p => ({ ...p, [bot1.id]: nn1.activations, [bot2.id]: nn2.activations }));
+    const b1 = nn1.score, b2 = nn2.score;
+
+    while (h[0] > 0 && h[1] > 0) {
+      const atk = Math.random() < (b1 / (b1 + b2)) ? 0 : 1;
+      const bonus = atk === 0 ? b1 : b2;
+      const dmg = Math.floor((15 + Math.random() * 25) * (0.7 + bonus * 0.6));
+      setCurrentAttack(`${atk === 0 ? bot1.name : bot2.name} uses ${pick(ATTACKS)}!`);
+      setBattlePhase("attacking"); await wait(500);
+      h[1 - atk] = Math.max(0, h[1 - atk] - dmg);
+      setHp([...h]); setBattlePhase("hit"); await wait(400);
+      setBattlePhase("idle"); await wait(250);
+    }
+
+    const wi = h[0] > 0 ? 0 : 1;
+    const winner = wi === 0 ? bot1 : bot2;
+    const loser = wi === 0 ? bot2 : bot1;
+    const verb = pick(VERBS);
+    setBattlePhase("ko"); await wait(1200);
+
+    // ── RL weight update ──
+    setBotWeights(prev => {
+      const wA = forwardPass(winner.baseStats, prev[winner.id] || initWeights());
+      const lA = forwardPass(loser.baseStats, prev[loser.id] || initWeights());
+      const next = {
+        ...prev,
+        [winner.id]: updateWeightsRL(prev[winner.id] || initWeights(), wA, 1.0),
+        [loser.id]: updateWeightsRL(prev[loser.id] || initWeights(), lA, -0.5),
+      };
+      weightsRef.current = next;
+      return next;
+    });
+
+    // ── Profile update + ELO ──
+    setBotProfiles(prev => {
+      const wp = { ...(prev[winner.id] || makeDefaults().profiles[winner.id]) };
+      const lp = { ...(prev[loser.id] || makeDefaults().profiles[loser.id]) };
+      wp.totalWins++; wp.totalBattles++; wp.streak = Math.max(0, wp.streak || 0) + 1;
+      wp.bestStreak = Math.max(wp.bestStreak || 0, wp.streak);
+      lp.totalLosses++; lp.totalBattles++; lp.streak = Math.min(0, lp.streak || 0) - 1;
+      const eW = 1 / (1 + Math.pow(10, ((lp.elo || 1000) - (wp.elo || 1000)) / 400));
+      wp.elo = Math.round((wp.elo || 1000) + 32 * (1 - eW));
+      lp.elo = Math.round((lp.elo || 1000) + 32 * (0 - (1 - eW)));
+      wp.winRateHistory = [...(wp.winRateHistory || []), wp.totalBattles > 0 ? wp.totalWins / wp.totalBattles : 0.5].slice(-50);
+      lp.winRateHistory = [...(lp.winRateHistory || []), lp.totalBattles > 0 ? lp.totalWins / lp.totalBattles : 0.5].slice(-50);
+      const next = { ...prev, [winner.id]: wp, [loser.id]: lp };
+      profilesRef.current = next;
+      return next;
+    });
+
+    setWins(prev => { const n = { ...prev, [winner.id]: (prev[winner.id] || 0) + 1 }; winsRef.current = n; return n; });
+    setBattleLog(prev => { const n = [...prev, { winner, loser, verb, round: prev.length + 1 }]; logRef.current = n; return n; });
+    setTotalGamesPlayed(prev => { const n = prev + 1; totalRef.current = n; return n; });
+
+    await wait(600);
+
+    const next = mIdx + 1;
+    setCurrentMatch(next);
+    if (next < m.length) {
+      setTimeout(() => startBattle(m, next), 400);
+    } else {
+      // ── End of tournament → save immediately ──
+      const cw = winsRef.current;
+      const sorted = [...selectedBots].sort((a, b) => (cw[b.id] || 0) - (cw[a.id] || 0));
+      const record = {
+        date: new Date().toISOString(),
+        bots: selectedBots.map(b => b.id),
+        champion: sorted[0]?.id,
+        results: logRef.current.map(l => ({ w: l.winner.id, l: l.loser.id })),
+      };
+      setTournamentHistory(prev => { const n = [record, ...prev].slice(0, 30); historyRef.current = n; return n; });
+      setBotProfiles(prev => {
+        const n = { ...prev };
+        selectedBots.forEach(b => { n[b.id] = { ...n[b.id], tournaments: (n[b.id]?.tournaments || 0) + 1 }; });
+        profilesRef.current = n;
+        return n;
+      });
+
+      // Force immediate save at end of tournament
+      setTimeout(() => persistNow(), 100);
+      setTimeout(() => setScreen("standings"), 400);
+    }
+  };
+
+  // ── Manual RL Training ──
+  const runRLTraining = async (botId) => {
+    const bot = BOTS.find(b => b.id === botId);
+    if (!bot) return;
+    setTrainingBot(botId); setIsTraining(true); setNnViewBot(botId); setTab("neural");
+    const wait = ms => new Promise(r => setTimeout(r, ms));
+    for (let ep = 0; ep < 20; ep++) {
+      setRlEpoch(ep + 1);
+      const opp = BOTS[Math.floor(Math.random() * BOTS.length)];
+      const input = bot.baseStats.map((s, i) => s - (opp.baseStats[i] || 0) + 0.5);
+      setBotWeights(prev => {
+        const w = prev[botId] || initWeights();
+        const act = forwardPass(input, w);
+        setBotActivations(p => ({ ...p, [botId]: act }));
+        const reward = (Math.random() > 0.4 ? 1 : -1) * (0.5 + Math.random() * 0.5);
+        const next = { ...prev, [botId]: updateWeightsRL(w, act, reward) };
+        weightsRef.current = next;
+        return next;
+      });
+      await wait(180);
+    }
+    setIsTraining(false); setTrainingBot(null);
+    // Save after training
+    setTimeout(() => persistNow(), 200);
+  };
+
+  const resetAll = () => { setScreen("title"); setSelectedBots([]); setWins({}); setBattleLog([]); setMatchups([]); setCurrentMatch(0); setTab("tournament"); };
+
+  const resetData = async () => {
+    const d = makeDefaults();
+    setBotProfiles(d.profiles); profilesRef.current = d.profiles;
+    setBotWeights(d.weights); weightsRef.current = d.weights;
+    setTournamentHistory([]); historyRef.current = [];
+    setTotalGamesPlayed(0); totalRef.current = 0;
+    setBotActivations({});
+    await saveAll(d);
+  };
+
+  const getSorted = () => [...selectedBots].sort((a, b) => (wins[b.id] || 0) - (wins[a.id] || 0));
+
+  // ═══════════════════════════════════════════════════════════════
+  // STYLES
+  // ═══════════════════════════════════════════════════════════════
+
+  const S = {
+    wrap: { minHeight: "100vh", background: "#0a0a12", fontFamily: "'Press Start 2P','Courier New',monospace", color: "#e0e0e0", position: "relative", overflow: "hidden", opacity: flickerOn ? 1 : 0.85, transition: "opacity 0.05s" },
+    scan: { position: "fixed", top: 0, left: 0, right: 0, bottom: 0, background: CRT, pointerEvents: "none", zIndex: 1000 },
+    vig: { position: "fixed", top: 0, left: 0, right: 0, bottom: 0, background: "radial-gradient(ellipse at center,transparent 50%,rgba(0,0,0,0.7) 100%)", pointerEvents: "none", zIndex: 999 },
+    ct: { maxWidth: 520, margin: "0 auto", padding: "12px 10px", position: "relative", zIndex: 1 },
+    bx: { border: "3px solid", borderImage: "linear-gradient(135deg,#ff6ec7,#00ffcc,#ffd700,#ff4500) 1", boxShadow: "0 0 20px rgba(255,110,199,0.2),inset 0 0 30px rgba(0,0,0,0.5)", background: "linear-gradient(180deg,#0d0d1a,#111125)", padding: 16, marginBottom: 12 },
+    tb: a => ({ fontFamily: "'Press Start 2P',monospace", fontSize: 7, padding: "8px 10px", background: a ? "rgba(0,255,204,0.15)" : "transparent", color: a ? "#00ffcc" : "#555", border: `1px solid ${a ? "#00ffcc" : "#333"}`, cursor: "pointer", flex: 1, textAlign: "center", textShadow: a ? "0 0 6px #00ffcc" : "none" }),
+  };
+
+  const F = () => <style>{`
+    @import url('https://fonts.googleapis.com/css2?family=Press+Start+2P&display=swap');
+    @keyframes blink{0%,100%{opacity:1}50%{opacity:0}}
+    @keyframes float{0%,100%{transform:translateY(0)}50%{transform:translateY(-8px)}}
+    @keyframes pulse2{0%,100%{box-shadow:0 0 8px var(--c)}50%{box-shadow:0 0 20px var(--c),0 0 40px var(--c)}}
+    @keyframes slideIn{from{opacity:0;transform:translateY(20px)}to{opacity:1;transform:translateY(0)}}
+    @keyframes shake{0%,100%{transform:translateX(0)}25%{transform:translateX(-6px)}75%{transform:translateX(6px)}}
+    @keyframes ko{0%{transform:scale(1);opacity:1}50%{transform:scale(2);opacity:0.8}100%{transform:scale(1);opacity:1}}
+    @keyframes flash{0%{opacity:1}50%{opacity:0.3}100%{opacity:1}}
+    @keyframes confetti{0%{transform:translateY(0) rotate(0);opacity:1}100%{transform:translateY(100vh) rotate(720deg);opacity:0}}
+    @keyframes champG{0%,100%{box-shadow:0 0 15px var(--cc)}50%{box-shadow:0 0 30px var(--cc),0 0 50px var(--cc)}}
+    @keyframes trophy{0%{transform:rotate(-5deg) scale(1)}50%{transform:rotate(5deg) scale(1.15)}100%{transform:rotate(-5deg) scale(1)}}
+    @keyframes loadPulse{0%,100%{opacity:0.4}50%{opacity:1}}
+    *{scrollbar-width:thin;scrollbar-color:#333 #0a0a12}
+  `}</style>;
+
+  const Nav = () => <div style={{ display: "flex", gap: 4, marginBottom: 12 }}>
+    {[["tournament", "⚔️ FIGHT"], ["neural", "🧠 NN"], ["profiles", "📊 BOTS"], ["history", "📜 LOG"]].map(([k, l]) => (
+      <button key={k} onClick={() => setTab(k)} style={S.tb(tab === k)}>{l}</button>
+    ))}
+  </div>;
+
+  // ═══════════════════════════════════════════════════════════════
+  // LOADING SCREEN
+  // ═══════════════════════════════════════════════════════════════
+
+  if (loading) {
+    return (
+      <div style={{ ...S.wrap, display: "flex", alignItems: "center", justifyContent: "center", minHeight: "100vh" }}>
+        <div style={S.scan} /><div style={S.vig} /><F />
+        <div style={{ textAlign: "center" }}>
+          <div style={{ fontSize: 48, animation: "float 2s ease-in-out infinite", marginBottom: 16 }}>🤖</div>
+          <div style={{ fontFamily: "'Press Start 2P',monospace", fontSize: 10, color: "#00ffcc", animation: "loadPulse 1.5s infinite", textShadow: "0 0 10px #00ffcc" }}>
+            LOADING BRAIN DATA...
+          </div>
+          <div style={{ fontFamily: "'Press Start 2P',monospace", fontSize: 6, color: "#444", marginTop: 12 }}>RESTORING NEURAL NETWORKS</div>
+        </div>
+      </div>
+    );
+  }
+
+  // ═══════════════════════════════════════════════════════════════
+  // TITLE SCREEN
+  // ═══════════════════════════════════════════════════════════════
+
+  if (screen === "title") {
+    const hasData = Object.values(botProfiles).some(p => p?.totalBattles > 0);
+    return (
+      <div style={S.wrap}>
+        <div style={S.scan} /><div style={S.vig} /><F />
+        <div style={{ ...S.ct, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", minHeight: "100vh" }}>
+          <div style={{ position: "fixed", top: 0, left: 0, right: 0, bottom: 0, overflow: "hidden", zIndex: 0 }}>
+            {Array.from({ length: 50 }).map((_, i) => <div key={i} style={{ position: "absolute", width: i % 3 === 0 ? 3 : 2, height: i % 3 === 0 ? 3 : 2, background: ["#ff6ec7", "#00ffcc", "#ffd700", "#a29bfe", "#ff4500"][i % 5], left: `${(i * 17.3) % 100}%`, top: `${(i * 23.7) % 100}%`, opacity: 0.3 + (i % 4) * 0.2, animation: `blink ${2 + (i % 3)}s ${i * 0.2}s infinite` }} />)}
+          </div>
+          <div style={{ position: "relative", zIndex: 1, textAlign: "center" }}>
+            <div style={{ fontSize: 48, marginBottom: 8, animation: "float 3s ease-in-out infinite" }}>🤖</div>
+            <h1 style={{ fontFamily: "'Press Start 2P',monospace", fontSize: "clamp(18px,5vw,28px)", background: "linear-gradient(90deg,#ff6ec7,#ffd700,#00ffcc,#ff4500)", WebkitBackgroundClip: "text", WebkitTextFillColor: "transparent", letterSpacing: 2, lineHeight: 1.6, marginBottom: 4 }}>JEPABOTS</h1>
+            <div style={{ fontFamily: "'Press Start 2P',monospace", fontSize: "clamp(8px,2vw,12px)", color: "#ffd700", textShadow: "0 0 8px rgba(255,215,0,0.5)", letterSpacing: 4, marginBottom: 6 }}>PLAYGROUND</div>
+            <div style={{ fontFamily: "'Press Start 2P',monospace", fontSize: 7, color: "#00ffcc", textShadow: "0 0 6px rgba(0,255,204,0.4)", letterSpacing: 2, marginBottom: 8 }}>DEEP RL NEURAL NETWORK EDITION</div>
+
+            {hasData && (
+              <div style={{ fontFamily: "'Press Start 2P',monospace", fontSize: 6, color: "#666", marginBottom: 24, lineHeight: 2 }}>
+                💾 {totalGamesPlayed} BATTLES PLAYED • {tournamentHistory.length} TOURNAMENTS
+              </div>
+            )}
+
+            <div style={{ marginBottom: 32 }}>
+              {BOTS.slice(0, 3).map((bot, i) => <span key={bot.id} style={{ display: "inline-block", fontSize: 28, margin: "0 6px", animation: `float ${2 + i * 0.5}s ${i * 0.3}s ease-in-out infinite` }}>{bot.emoji}</span>)}
+            </div>
+
+            <button onClick={() => { setScreen("select"); setTab("tournament"); }} style={{ fontFamily: "'Press Start 2P',monospace", fontSize: 13, background: "transparent", color: "#00ffcc", border: "2px solid #00ffcc", padding: "12px 28px", cursor: "pointer", animation: "blink 1.5s infinite", textShadow: "0 0 10px #00ffcc", boxShadow: "0 0 15px rgba(0,255,204,0.3)", letterSpacing: 2 }}>
+              ▶ {hasData ? "CONTINUE" : "START"}
+            </button>
+
+            {hasData && (
+              <div style={{ marginTop: 16, display: "flex", gap: 8, justifyContent: "center" }}>
+                <button onClick={() => { setScreen("select"); setTab("neural"); }} style={{ fontFamily: "'Press Start 2P',monospace", fontSize: 7, background: "transparent", color: "#ff6ec7", border: "1px solid #ff6ec7", padding: "7px 12px", cursor: "pointer" }}>🧠 NEURAL NETS</button>
+                <button onClick={() => { setScreen("select"); setTab("profiles"); }} style={{ fontFamily: "'Press Start 2P',monospace", fontSize: 7, background: "transparent", color: "#ffd700", border: "1px solid #ffd700", padding: "7px 12px", cursor: "pointer" }}>📊 PROFILES</button>
+              </div>
+            )}
+
+            <div style={{ fontFamily: "'Press Start 2P',monospace", fontSize: 7, color: "#555", marginTop: 30 }}>© 2026 JEPA ARCADE</div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // ═══════════════════════════════════════════════════════════════
+  // SELECT / HUB
+  // ═══════════════════════════════════════════════════════════════
+
+  if (screen === "select") {
+    return (
+      <div style={S.wrap}><div style={S.scan} /><div style={S.vig} /><F />
+        <div style={S.ct}>
+          <Nav />
+
+          {tab === "tournament" && <>
+            <div style={S.bx}>
+              <h2 style={{ fontFamily: "'Press Start 2P',monospace", fontSize: 12, textAlign: "center", color: "#ffd700", textShadow: "0 0 10px rgba(255,215,0,0.5)", marginBottom: 4 }}>⚔️ SELECT FIGHTERS</h2>
+              <p style={{ fontFamily: "'Press Start 2P',monospace", textAlign: "center", fontSize: 7, color: "#888", marginBottom: 16 }}>CHOOSE 2-4 BOTS • NN-POWERED</p>
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+                {BOTS.map((bot, i) => { const sel = selectedBots.find(b => b.id === bot.id); const p = botProfiles[bot.id] || {};
+                  return <button key={bot.id} onClick={() => toggleBot(bot)} style={{ "--c": bot.color, fontFamily: "'Press Start 2P',monospace", background: sel ? `linear-gradient(135deg,${bot.color}22,${bot.color}11)` : "rgba(255,255,255,0.03)", border: `2px solid ${sel ? bot.color : "#333"}`, borderRadius: 0, padding: "10px 6px", cursor: "pointer", textAlign: "center", animation: sel ? "pulse2 2s infinite" : `slideIn 0.3s ${i * 0.06}s both`, transition: "all 0.2s", color: "#e0e0e0" }}>
+                    <div style={{ fontSize: 24, marginBottom: 4 }}>{bot.emoji}</div>
+                    <div style={{ fontSize: 8, color: bot.color, marginBottom: 2 }}>{bot.name}</div>
+                    <div style={{ fontSize: 6, color: "#666", marginBottom: 3 }}>{bot.specialty}</div>
+                    <div style={{ fontSize: 6, color: "#444" }}>ELO {p.elo || 1000} • {p.totalWins || 0}W/{p.totalLosses || 0}L</div>
+                    {sel && <div style={{ fontSize: 6, color: "#00ffcc", marginTop: 4, textShadow: "0 0 5px #00ffcc" }}>✓ READY</div>}
+                  </button>;
+                })}
+              </div>
+            </div>
+            <button onClick={startTournament} disabled={selectedBots.length < 2} style={{ fontFamily: "'Press Start 2P',monospace", width: "100%", padding: 14, fontSize: 11, background: selectedBots.length >= 2 ? "linear-gradient(90deg,#ff6ec7,#ff4500)" : "#222", color: selectedBots.length >= 2 ? "#fff" : "#555", border: "none", cursor: selectedBots.length >= 2 ? "pointer" : "default", boxShadow: selectedBots.length >= 2 ? "0 0 20px rgba(255,110,199,0.4)" : "none", letterSpacing: 2 }}>🏟️ FIGHT! ({selectedBots.length}/4)</button>
+          </>}
+
+          {tab === "neural" && <div style={S.bx}>
+            <h2 style={{ fontFamily: "'Press Start 2P',monospace", fontSize: 10, textAlign: "center", color: "#00ffcc", textShadow: "0 0 8px rgba(0,255,204,0.4)", marginBottom: 4 }}>🧠 DEEP MLP NETWORK</h2>
+            <p style={{ fontFamily: "'Press Start 2P',monospace", textAlign: "center", fontSize: 6, color: "#666", marginBottom: 12 }}>{LAYER_SIZES.join(" → ")} • SELECT BOT</p>
+            <div style={{ display: "flex", gap: 4, flexWrap: "wrap", justifyContent: "center", marginBottom: 12 }}>
+              {BOTS.map(b => <button key={b.id} onClick={() => setNnViewBot(b.id)} style={{ fontFamily: "'Press Start 2P',monospace", fontSize: 6, padding: "6px 8px", background: nnViewBot === b.id ? `${b.color}22` : "transparent", border: `1px solid ${nnViewBot === b.id ? b.color : "#333"}`, color: nnViewBot === b.id ? b.color : "#666", cursor: "pointer" }}>{b.emoji} {b.name.slice(0, 5)}</button>)}
+            </div>
+            {nnViewBot && (() => { const bot = BOTS.find(b => b.id === nnViewBot); const p = botProfiles[nnViewBot] || {};
+              const act = botActivations[nnViewBot] || forwardPass(bot.baseStats, botWeights[nnViewBot] || initWeights());
+              return <div>
+                <NeuralNetViz weights={botWeights[nnViewBot] || initWeights()} activations={act} isTraining={isTraining && trainingBot === nnViewBot} botName={bot.name} botColor={bot.color} />
+                <div style={{ display: "flex", gap: 6, marginTop: 10, justifyContent: "center", flexWrap: "wrap" }}>
+                  {bot.baseStats.map((v, i) => <div key={i} style={{ textAlign: "center" }}>
+                    <div style={{ fontFamily: "'Press Start 2P',monospace", fontSize: 6, color: bot.color, marginBottom: 2 }}>{STAT_LABELS[i]}</div>
+                    <div style={{ width: 36, height: 4, background: "#1a1a2e", border: "1px solid #333" }}><div style={{ height: "100%", width: `${v * 100}%`, background: bot.color, boxShadow: `0 0 4px ${bot.color}` }} /></div>
+                    <div style={{ fontFamily: "'Press Start 2P',monospace", fontSize: 5, color: "#666", marginTop: 1 }}>{(v * 100).toFixed(0)}</div>
+                  </div>)}
+                </div>
+                <TrainingChart history={p.winRateHistory || [0.5]} color={bot.color} />
+                <div style={{ textAlign: "center", marginTop: 8 }}>
+                  <button onClick={() => runRLTraining(nnViewBot)} disabled={isTraining} style={{ fontFamily: "'Press Start 2P',monospace", fontSize: 7, padding: "8px 16px", background: isTraining ? "#222" : "linear-gradient(90deg,#00ffcc,#00ccff)", color: isTraining ? "#555" : "#0a0a12", border: "none", cursor: isTraining ? "default" : "pointer" }}>
+                    {isTraining && trainingBot === nnViewBot ? `TRAINING... ${rlEpoch}/20` : "⚡ TRAIN RL (20 EPOCHS)"}
+                  </button>
+                </div>
+              </div>;
+            })()}
+            {!nnViewBot && <div style={{ fontFamily: "'Press Start 2P',monospace", textAlign: "center", fontSize: 7, color: "#444", padding: 30 }}>SELECT A BOT TO INSPECT</div>}
+          </div>}
+
+          {tab === "profiles" && <div style={S.bx}>
+            <h2 style={{ fontFamily: "'Press Start 2P',monospace", fontSize: 10, textAlign: "center", color: "#ffd700", marginBottom: 6 }}>📊 BOT PROFILES</h2>
+            <div style={{ fontFamily: "'Press Start 2P',monospace", fontSize: 5, textAlign: "center", color: "#555", marginBottom: 12 }}>💾 {totalGamesPlayed} TOTAL BATTLES • ALL DATA SAVED</div>
+            {[...BOTS].sort((a, b) => (botProfiles[b.id]?.elo || 1000) - (botProfiles[a.id]?.elo || 1000)).map((bot, i) => { const p = botProfiles[bot.id] || {};
+              const wr = p.totalBattles > 0 ? ((p.totalWins / p.totalBattles) * 100).toFixed(1) : "—";
+              return <div key={bot.id} style={{ display: "flex", alignItems: "center", padding: "10px 8px", marginBottom: 6, background: i === 0 ? `${bot.color}08` : "rgba(255,255,255,0.02)", border: `1px solid ${i === 0 ? bot.color + "44" : "#1a1a2e"}` }}>
+                <div style={{ fontSize: 6, color: "#666", width: 18, fontFamily: "'Press Start 2P',monospace" }}>#{i + 1}</div>
+                <div style={{ fontSize: 22, marginRight: 8 }}>{bot.emoji}</div>
+                <div style={{ flex: 1 }}>
+                  <div style={{ fontFamily: "'Press Start 2P',monospace", fontSize: 8, color: bot.color, marginBottom: 3 }}>{bot.name}</div>
+                  <div style={{ fontFamily: "'Press Start 2P',monospace", fontSize: 5, color: "#666", lineHeight: 1.8 }}>
+                    ELO {p.elo || 1000} • WR {wr}% • {p.totalWins || 0}W/{p.totalLosses || 0}L • {p.tournaments || 0} TOURN
+                    {(p.streak || 0) > 0 && <span style={{ color: "#00ffcc" }}> 🔥{p.streak}</span>}
+                    {(p.streak || 0) < -2 && <span style={{ color: "#ff4500" }}> 💀{Math.abs(p.streak)}</span>}
+                    {(p.bestStreak || 0) > 2 && <span style={{ color: "#ffd700" }}> ⭐best:{p.bestStreak}</span>}
+                  </div>
+                </div>
+                <div style={{ textAlign: "right" }}>
+                  <div style={{ fontFamily: "'Press Start 2P',monospace", fontSize: 14, color: bot.color }}>{p.elo || 1000}</div>
+                  <div style={{ fontFamily: "'Press Start 2P',monospace", fontSize: 5, color: "#666" }}>ELO</div>
+                </div>
+              </div>;
+            })}
+            <button onClick={resetData} style={{ fontFamily: "'Press Start 2P',monospace", width: "100%", padding: 8, fontSize: 6, marginTop: 10, background: "transparent", color: "#ff4500", border: "1px solid #ff450044", cursor: "pointer" }}>🗑️ RESET ALL DATA</button>
+          </div>}
+
+          {tab === "history" && <div style={S.bx}>
+            <h2 style={{ fontFamily: "'Press Start 2P',monospace", fontSize: 10, textAlign: "center", color: "#ffd700", marginBottom: 12 }}>📜 TOURNAMENT HISTORY</h2>
+            {tournamentHistory.length === 0 && <div style={{ fontFamily: "'Press Start 2P',monospace", textAlign: "center", fontSize: 7, color: "#444", padding: 20 }}>NO TOURNAMENTS YET</div>}
+            {tournamentHistory.slice(0, 15).map((t, ti) => { const ch = BOTS.find(b => b.id === t.champion);
+              return <div key={ti} style={{ padding: 8, marginBottom: 6, border: "1px solid #1a1a2e", background: "rgba(255,255,255,0.02)" }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 4 }}>
+                  <div style={{ fontFamily: "'Press Start 2P',monospace", fontSize: 7, color: ch?.color || "#fff" }}>{ch?.emoji} {ch?.name} 👑</div>
+                  <div style={{ fontFamily: "'Press Start 2P',monospace", fontSize: 5, color: "#555" }}>{new Date(t.date).toLocaleDateString()}</div>
+                </div>
+                <div style={{ fontFamily: "'Press Start 2P',monospace", fontSize: 5, color: "#666" }}>{t.bots.map(id => BOTS.find(b => b.id === id)?.emoji).join(" vs ")} • {t.results?.length || 0} battles</div>
+                {t.results?.map((r, ri) => <div key={ri} style={{ fontFamily: "'Press Start 2P',monospace", fontSize: 5, color: "#555", marginLeft: 8, marginTop: 2 }}>{BOTS.find(b => b.id === r.w)?.emoji} → {BOTS.find(b => b.id === r.l)?.emoji}</div>)}
+              </div>;
+            })}
+          </div>}
+
+          <button onClick={resetAll} style={{ fontFamily: "'Press Start 2P',monospace", width: "100%", padding: 8, fontSize: 7, marginTop: 4, background: "transparent", color: "#555", border: "1px solid #333", cursor: "pointer" }}>← TITLE</button>
+        </div>
+      </div>
+    );
+  }
+
+  // ═══════════════════════════════════════════════════════════════
+  // BATTLE
+  // ═══════════════════════════════════════════════════════════════
+
+  if (screen === "battle" && matchups[currentMatch]) {
+    const [b1, b2] = matchups[currentMatch];
+    return (
+      <div style={S.wrap}><div style={S.scan} /><div style={S.vig} /><F />
+        <div style={S.ct}>
+          <div style={{ fontFamily: "'Press Start 2P',monospace", textAlign: "center", fontSize: 8, color: "#ffd700", marginBottom: 8, textShadow: "0 0 8px rgba(255,215,0,0.4)" }}>ROUND {currentMatch + 1} / {matchups.length}</div>
+          <div style={S.bx}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12, position: "relative" }}>
+              {[b1, b2].map((bot, idx) => <div key={bot.id} style={{ textAlign: "center", flex: 1, animation: battlePhase === "hit" && hp[idx] < hp[1 - idx] ? "shake 0.3s" : "none" }}>
+                <div style={{ fontSize: 42, marginBottom: 4, filter: hp[idx] <= 0 ? "grayscale(1)" : "none", opacity: hp[idx] <= 0 ? 0.4 : 1, transition: "all 0.3s" }}>{bot.emoji}</div>
+                <div style={{ fontFamily: "'Press Start 2P',monospace", fontSize: 8, color: bot.color, marginBottom: 6, textShadow: `0 0 8px ${bot.color}` }}>{bot.name}</div>
+                <div style={{ width: "100%", height: 10, background: "#1a1a2e", border: "1px solid #333", overflow: "hidden" }}>
+                  <div style={{ height: "100%", width: `${hp[idx]}%`, background: hp[idx] > 50 ? "#00ffcc" : hp[idx] > 25 ? "#ffd700" : "#ff4500", transition: "width 0.4s,background 0.4s", boxShadow: `0 0 6px ${hp[idx] > 50 ? "#00ffcc" : hp[idx] > 25 ? "#ffd700" : "#ff4500"}` }} />
+                </div>
+                <div style={{ fontFamily: "'Press Start 2P',monospace", fontSize: 6, color: "#888", marginTop: 2 }}>HP {hp[idx]}</div>
+              </div>)}
+              {battlePhase === "ko" && <div style={{ fontFamily: "'Press Start 2P',monospace", fontSize: 18, color: "#ff4500", textShadow: "0 0 20px #ff4500", position: "absolute", left: "50%", top: "30%", transform: "translateX(-50%)", animation: "ko 0.8s" }}>K.O.</div>}
+            </div>
+            <div style={{ fontFamily: "'Press Start 2P',monospace", textAlign: "center", fontSize: 7, minHeight: 20, color: battlePhase === "ko" ? "#ff4500" : "#ffd700", textShadow: battlePhase === "ko" ? "0 0 10px #ff4500" : "0 0 5px rgba(255,215,0,0.4)", animation: battlePhase === "attacking" ? "flash 0.4s" : "none", lineHeight: 1.6 }}>
+              {battlePhase === "ko" ? `💀 ${hp[0] <= 0 ? b1.name : b2.name} IS DOWN!` : currentAttack || "⚔️ FIGHT!"}
+            </div>
+          </div>
+
+          <div style={{ ...S.bx, padding: 8 }}>
+            <div style={{ fontFamily: "'Press Start 2P',monospace", fontSize: 6, color: "#666", marginBottom: 6, textAlign: "center" }}>NN CONFIDENCE</div>
+            <div style={{ display: "flex", gap: 4, alignItems: "center" }}>
+              <div style={{ fontFamily: "'Press Start 2P',monospace", fontSize: 6, color: b1.color, width: 50, textAlign: "right" }}>{b1.name.slice(0, 5)}</div>
+              <div style={{ flex: 1, height: 8, background: "#1a1a2e", border: "1px solid #333", overflow: "hidden", display: "flex" }}>
+                <div style={{ height: "100%", width: `${nnScore(b1.id, b2.id).score * 100}%`, background: b1.color, transition: "width 0.3s" }} />
+                <div style={{ height: "100%", flex: 1, background: b2.color, opacity: 0.5 }} />
+              </div>
+              <div style={{ fontFamily: "'Press Start 2P',monospace", fontSize: 6, color: b2.color, width: 50 }}>{b2.name.slice(0, 5)}</div>
+            </div>
+          </div>
+
+          {battleLog.length > 0 && <div style={{ ...S.bx, maxHeight: 80, overflow: "auto", padding: 8 }}>
+            <div style={{ fontFamily: "'Press Start 2P',monospace", fontSize: 6, color: "#666", marginBottom: 4 }}>BATTLE LOG</div>
+            {battleLog.map((l, i) => <div key={i} style={{ fontFamily: "'Press Start 2P',monospace", fontSize: 6, color: "#aaa", marginBottom: 2, lineHeight: 1.6 }}>
+              <span style={{ color: l.winner.color }}>{l.winner.emoji} {l.winner.name}</span> {l.verb} <span style={{ color: l.loser.color }}>{l.loser.emoji} {l.loser.name}</span>
+            </div>)}
+          </div>}
+        </div>
+      </div>
+    );
+  }
+
+  // ═══════════════════════════════════════════════════════════════
+  // STANDINGS
+  // ═══════════════════════════════════════════════════════════════
+
+  if (screen === "standings") {
+    const sorted = getSorted(); const ch = sorted[0];
+    return (
+      <div style={S.wrap}><div style={S.scan} /><div style={S.vig} /><F />
+        <div style={S.ct}>
+          <div style={{ position: "fixed", top: 0, left: 0, right: 0, bottom: 0, pointerEvents: "none", zIndex: 2 }}>
+            {Array.from({ length: 25 }).map((_, i) => <div key={i} style={{ position: "absolute", width: 5, height: 5, background: ["#ff6ec7", "#00ffcc", "#ffd700", "#ff4500", "#a29bfe"][i % 5], left: `${(i * 13.7) % 100}%`, top: -10, animation: `confetti ${2 + (i % 3)}s ${i * 0.15}s linear forwards` }} />)}
+          </div>
+
+          <div style={S.bx}>
+            <h2 style={{ fontFamily: "'Press Start 2P',monospace", fontSize: "clamp(11px,3vw,15px)", textAlign: "center", color: "#ffd700", textShadow: "0 0 15px rgba(255,215,0,0.6)", marginBottom: 16, animation: "trophy 3s ease-in-out infinite" }}>🏆 FINAL STANDINGS</h2>
+            {sorted.map((bot, i) => { const p = botProfiles[bot.id] || {};
+              return <div key={bot.id} style={{ "--cc": `${ch.color}66`, display: "flex", alignItems: "center", padding: "10px 8px", marginBottom: 8, background: i === 0 ? `${bot.color}10` : "rgba(255,255,255,0.02)", border: `2px solid ${i === 0 ? bot.color : "#2a2a3e"}`, animation: i === 0 ? "champG 2s ease-in-out infinite" : `slideIn 0.5s ${i * 0.15}s both`, position: "relative" }}>
+                <div style={{ fontFamily: "'Press Start 2P',monospace", fontSize: 9, color: i === 0 ? "#ffd700" : i === 1 ? "#c0c0c0" : "#cd7f32", width: 28, textAlign: "center" }}>#{i + 1}</div>
+                <div style={{ fontSize: 26, marginRight: 8 }}>{bot.emoji}</div>
+                <div style={{ flex: 1 }}>
+                  <div style={{ fontFamily: "'Press Start 2P',monospace", fontSize: 9, color: bot.color, marginBottom: 2 }}>{bot.name}</div>
+                  <div style={{ fontFamily: "'Press Start 2P',monospace", fontSize: 5, color: "#666" }}>ELO {p.elo || 1000} • {bot.specialty}</div>
+                </div>
+                <div style={{ textAlign: "center" }}>
+                  <div style={{ fontFamily: "'Press Start 2P',monospace", fontSize: 18, color: bot.color, textShadow: `0 0 10px ${bot.color}` }}>{wins[bot.id] || 0}</div>
+                  <div style={{ fontFamily: "'Press Start 2P',monospace", fontSize: 6, color: "#888" }}>WINS</div>
+                </div>
+                {i === 0 && <div style={{ position: "absolute", top: -7, right: 8, fontFamily: "'Press Start 2P',monospace", fontSize: 7, color: "#ffd700", textShadow: "0 0 10px rgba(255,215,0,0.6)" }}>👑 CHAMPION</div>}
+              </div>;
+            })}
+          </div>
+
+          <div style={{ ...S.bx, padding: 10 }}>
+            <div style={{ fontFamily: "'Press Start 2P',monospace", fontSize: 7, color: "#00ffcc", marginBottom: 8, textAlign: "center" }}>🧠 RL WEIGHTS UPDATED • 💾 DATA SAVED</div>
+            <div style={{ fontFamily: "'Press Start 2P',monospace", fontSize: 5, color: "#666", textAlign: "center", lineHeight: 2 }}>
+              {sorted.map(b => { const p = botProfiles[b.id] || {}; return <span key={b.id} style={{ marginRight: 8 }}>{b.emoji} ELO {p.elo || 1000} ({(p.streak || 0) > 0 ? "↑" : (p.streak || 0) < 0 ? "↓" : "→"})</span>; })}
+            </div>
+          </div>
+
+          <div style={{ ...S.bx, padding: 10 }}>
+            <div style={{ fontFamily: "'Press Start 2P',monospace", fontSize: 7, color: "#ffd700", marginBottom: 6 }}>📜 BATTLE HISTORY</div>
+            {battleLog.map((l, i) => <div key={i} style={{ fontFamily: "'Press Start 2P',monospace", fontSize: 6, color: "#aaa", marginBottom: 4, lineHeight: 1.8, paddingLeft: 6, borderLeft: `2px solid ${l.winner.color}33` }}>
+              <span style={{ color: "#666" }}>R{l.round}</span> <span style={{ color: l.winner.color }}>{l.winner.emoji} {l.winner.name}</span> {l.verb} <span style={{ color: l.loser.color }}>{l.loser.emoji} {l.loser.name}</span>
+            </div>)}
+          </div>
+
+          <div style={{ display: "flex", gap: 6 }}>
+            <button onClick={() => { setScreen("select"); setTab("neural"); setNnViewBot(sorted[0]?.id); }} style={{ fontFamily: "'Press Start 2P',monospace", flex: 1, padding: 12, fontSize: 8, background: "linear-gradient(90deg,#ff6ec7,#a29bfe)", color: "#fff", border: "none", cursor: "pointer" }}>🧠 VIEW NN</button>
+            <button onClick={resetAll} style={{ fontFamily: "'Press Start 2P',monospace", flex: 1, padding: 12, fontSize: 8, background: "linear-gradient(90deg,#00ffcc,#00ccff)", color: "#0a0a12", border: "none", cursor: "pointer" }}>🔄 AGAIN</button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  return null;
+}
